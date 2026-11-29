@@ -33,7 +33,7 @@ impl Book {
             Some(context.file_count),
         )?;
 
-        let opf_path = extract_opf_path(&container_content).ok_or(EpubError::OpfNotFound)?;
+        let opf_path = extract_opf_path(&container_content)?;
 
         let opf_data = get_content(
             data,
@@ -58,7 +58,7 @@ impl Book {
             Some(context.file_count),
         )?;
 
-        let opf_path = extract_opf_path(&container_content).ok_or(EpubError::OpfNotFound)?;
+        let opf_path = extract_opf_path(&container_content)?;
 
         let opf_data = get_content(
             data,
@@ -147,9 +147,9 @@ impl Book {
             .unwrap_or(&[]);
 
         if toc_path.ends_with(".ncx") {
-            Ok(nav::parse_toc_ncx(&toc_content, spine_items))
+            nav::parse_toc_ncx(&toc_content, spine_items)
         } else {
-            Ok(nav::parse_nav_xhtml(&toc_content, spine_items))
+            nav::parse_nav_xhtml(&toc_content, spine_items)
         }
     }
 

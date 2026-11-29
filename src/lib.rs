@@ -7,3 +7,4 @@ pub mod errors;
 pub mod nav;
 pub(crate) mod ocf;
 pub(crate) mod opf;
+pub(crate) mod xml;
