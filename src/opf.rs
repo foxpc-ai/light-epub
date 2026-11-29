@@ -1,7 +1,7 @@
+use crate::xml::{Events, parse_xml};
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 use alloc::vec::Vec;
-use quick_xml::{Reader, events::Event};
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -27,13 +27,13 @@ pub struct SpineItem {
 }
 
 #[derive(Default)]
-struct RawData {
+struct RawData<'a> {
     title: String,
     author: String,
-    manifest: Vec<(String, String)>,
-    spine_idrefs: Vec<String>,
-    toc_id: Option<String>,
-    cover_id: Option<String>,
+    manifest: Vec<(&'a str, &'a str)>,
+    spine_idrefs: Vec<&'a str>,
+    toc_id: Option<&'a str>,
+    cover_id: Option<&'a str>,
 }
 
 pub(crate) fn parse_package(
@@ -41,9 +41,7 @@ pub(crate) fn parse_package(
     base_path: &str,
     metadata_only: bool,
 ) -> Option<Package> {
-    let mut reader = Reader::from_reader(opf_content);
-
-    let mut buf = Vec::new();
+    let document = parse_xml(opf_content).ok()?;
 
     #[derive(PartialEq)]
     enum State {
@@ -63,144 +61,55 @@ pub(crate) fn parse_package(
     let mut field = Field::None;
     let mut raw = RawData::default();
 
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Eof) => break,
-            Err(_) => return None,
-
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let name = e.local_name();
-                let name_ref = name.as_ref();
-
-                match (name_ref, &state) {
-                    (b"metadata", _) => state = State::Metadata,
-                    (b"manifest", _) => state = State::Manifest,
-                    (b"spine", _) => state = State::Spine,
-
-                    (b"item", State::Manifest) => {
-                        let mut id = None;
-                        let mut href = None;
-                        let mut is_nav = false;
-                        let mut is_cover = false;
-                        let mut is_ncx = false;
-
-                        for attr in e.html_attributes().filter_map(|a| a.ok()) {
-                            match attr.key.as_ref() {
-                                b"id" => {
-                                    id = Some(
-                                        attr.decode_and_unescape_value(reader.decoder())
-                                            .ok()?
-                                            .into_owned(),
-                                    )
-                                }
-                                b"href" => {
-                                    href = Some(
-                                        attr.decode_and_unescape_value(reader.decoder())
-                                            .ok()?
-                                            .into_owned(),
-                                    )
-                                }
-                                b"properties" => {
-                                    let val = attr.value;
-                                    if val.windows(3).any(|w| w == b"nav") {
-                                        is_nav = true;
-                                    }
-                                    if val.windows(11).any(|w| w == b"cover-image") {
-                                        is_cover = true;
-                                    }
-                                }
-                                b"media-type" => {
-                                    if attr.value.as_ref() == b"application/x-dtbncx+xml" {
-                                        is_ncx = true;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-
-                        if let (Some(i), Some(h)) = (id, href) {
-                            if is_nav {
-                                raw.toc_id = Some(i.clone());
-                            } else if is_ncx && raw.toc_id.is_none() {
-                                raw.toc_id = Some(i.clone());
-                            }
-                            if is_cover {
-                                raw.cover_id = Some(i.clone());
-                            }
-                            raw.manifest.push((i, h));
-                        }
-                    }
-
-                    (b"itemref", State::Spine) if !metadata_only => {
-                        for attr in e.html_attributes().filter_map(|a| a.ok()) {
-                            if attr.key.as_ref() == b"idref" {
-                                raw.spine_idrefs.push(
-                                    attr.decode_and_unescape_value(reader.decoder())
-                                        .ok()?
-                                        .into_owned(),
-                                );
-                            }
-                        }
-                    }
-
-                    (b"title", State::Metadata) => field = Field::Title,
-                    (b"creator", State::Metadata) => field = Field::Creator,
-
-                    (b"meta", State::Metadata) => {
-                        let mut is_cover_meta = false;
-                        let mut content = None;
-
-                        for attr_result in e.html_attributes() {
-                            let attr = match attr_result {
-                                Ok(a) => a,
-                                Err(_) => continue,
-                            };
-
-                            match attr.key.as_ref() {
-                                b"name" => {
-                                    if attr.value.as_ref() == b"cover" {
-                                        is_cover_meta = true;
-                                    }
-                                }
-                                b"content" => {
-                                    content = attr
-                                        .decode_and_unescape_value(reader.decoder())
-                                        .ok()
-                                        .map(|v| v.into_owned());
-                                }
-                                _ => {}
-                            }
-                        }
-
-                        if is_cover_meta {
-                            raw.cover_id = content;
-                        }
-                    }
-                    _ => {}
+    for (node, entering) in Events::new(&document) {
+        if node.is_text() && entering && state == State::Metadata && field != Field::None {
+            if let Some(text) = node.text() {
+                if field == Field::Title {
+                    raw.title = text.trim().to_owned();
+                } else {
+                    raw.author = text.trim().to_owned();
                 }
             }
-
-            Ok(Event::Text(e)) if state == State::Metadata => {
-                if field != Field::None
-                    && let Ok(decoded) = reader.decoder().decode(e.as_ref())
-                {
-                    let text = decoded.trim().to_owned();
-                    if field == Field::Title {
-                        raw.title = text;
-                    } else {
-                        raw.author = text;
+        } else if node.is_element() && entering {
+            match (node.tag_name().name(), &state) {
+                ("metadata", _) => state = State::Metadata,
+                ("manifest", _) => state = State::Manifest,
+                ("spine", _) => state = State::Spine,
+                ("item", State::Manifest) => {
+                    if let (Some(id), Some(href)) = (node.attribute("id"), node.attribute("href")) {
+                        let properties = node.attribute("properties").unwrap_or("");
+                        let is_nav = properties.contains("nav");
+                        let is_cover = properties.contains("cover-image");
+                        let is_ncx =
+                            node.attribute("media-type") == Some("application/x-dtbncx+xml");
+                        if is_nav || (is_ncx && raw.toc_id.is_none()) {
+                            raw.toc_id = Some(id);
+                        }
+                        if is_cover {
+                            raw.cover_id = Some(id);
+                        }
+                        raw.manifest.push((id, href));
                     }
                 }
-            }
-
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"metadata" | b"manifest" | b"spine" => state = State::None,
-                b"title" | b"creator" => field = Field::None,
+                ("itemref", State::Spine) if !metadata_only => {
+                    if let Some(idref) = node.attribute("idref") {
+                        raw.spine_idrefs.push(idref);
+                    }
+                }
+                ("title", State::Metadata) => field = Field::Title,
+                ("creator", State::Metadata) => field = Field::Creator,
+                ("meta", State::Metadata) if node.attribute("name") == Some("cover") => {
+                    raw.cover_id = node.attribute("content");
+                }
                 _ => {}
-            },
-            _ => (),
+            }
+        } else if node.is_element() {
+            match node.tag_name().name() {
+                "metadata" | "manifest" | "spine" => state = State::None,
+                "title" | "creator" => field = Field::None,
+                _ => {}
+            }
         }
-        buf.clear();
     }
 
     if raw.title.is_empty() && raw.spine_idrefs.is_empty() {
@@ -214,20 +123,20 @@ pub(crate) fn parse_package(
     let mut extract_item = |id: &str| {
         manifest
             .iter()
-            .position(|(m_id, _)| m_id == id)
+            .position(|(m_id, _)| *m_id == id)
             .map(|idx| manifest.swap_remove(idx))
     };
 
     let toc = raw
         .toc_id
-        .and_then(|id| extract_item(&id))
-        .and_then(|(_, h)| resolve_path(base_path, &h, &mut path_buf))
+        .and_then(&mut extract_item)
+        .and_then(|(_, h)| resolve_path(base_path, h, &mut path_buf))
         .map(String::from);
 
     let cover = raw
         .cover_id
-        .and_then(|id| extract_item(&id))
-        .and_then(|(_, h)| resolve_path(base_path, &h, &mut path_buf))
+        .and_then(&mut extract_item)
+        .and_then(|(_, h)| resolve_path(base_path, h, &mut path_buf))
         .map(String::from);
 
     let spine = if metadata_only {
@@ -237,11 +146,11 @@ pub(crate) fn parse_package(
             .spine_idrefs
             .into_iter()
             .filter_map(|id| {
-                let (old_id, old_href) = extract_item(&id)?;
-                let res = resolve_path(base_path, &old_href, &mut path_buf)?;
+                let (old_id, old_href) = extract_item(id)?;
+                let res = resolve_path(base_path, old_href, &mut path_buf)?;
 
                 Some(SpineItem {
-                    idref: old_id,
+                    idref: old_id.to_owned(),
                     href: String::from(res),
                 })
             })

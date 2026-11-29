@@ -1,5 +1,4 @@
 use alloc::borrow::Cow;
-use alloc::vec::Vec;
 
 use nom::{
     IResult,
@@ -7,11 +6,10 @@ use nom::{
     error::{Error, ErrorKind},
     number::complete::le_u16,
 };
-use quick_xml::{events::Event, reader::Reader};
 
 use crate::{
     central_directory::find_entry, central_directory::find_eocd, central_directory::parse_eocd,
-    central_directory::parse_local_file, errors::EpubError,
+    central_directory::parse_local_file, errors::EpubError, xml::parse_xml,
 };
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -188,34 +186,14 @@ pub(crate) fn get_content_buffer<'b>(
     }
 }
 
-pub(crate) fn extract_opf_path<'a>(content: &'a [u8]) -> Option<Cow<'a, str>> {
-    let mut reader = Reader::from_reader(content);
-    let mut buf = Vec::new();
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Eof) | Err(_) => return None,
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                if e.name().as_ref() == b"rootfile" {
-                    let attr = e
-                        .attributes()
-                        .filter_map(|a| a.ok())
-                        .find(|a| a.key.as_ref() == b"full-path")?;
-
-                    let unescaped_cow = attr.decode_and_unescape_value(reader.decoder()).ok()?;
-
-                    return match unescaped_cow {
-                        Cow::Owned(s) => Some(Cow::Owned(s)),
-                        Cow::Borrowed(_) => {
-                            let raw_value = attr.value;
-                            let decoded = reader.decoder().decode(&raw_value).ok()?;
-                            Some(Cow::Owned(alloc::string::String::from(decoded)))
-                        }
-                    };
-                }
-            }
-            _ => (),
-        }
-        buf.clear();
-    }
+pub(crate) fn extract_opf_path(content: &[u8]) -> Result<alloc::string::String, EpubError> {
+    let document = parse_xml(content)?;
+    let rootfile = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "rootfile")
+        .ok_or(EpubError::OpfNotFound)?;
+    rootfile
+        .attribute("full-path")
+        .map(alloc::string::String::from)
+        .ok_or(EpubError::OpfNotFound)
 }

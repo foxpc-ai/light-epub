@@ -15,7 +15,7 @@ miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-a
 
 serde = { version = "1.0.228", default-features = false, optional = true, features = ["derive", "alloc"] }
 
-quick-xml = { version = "0.38.4", default-features = false}
+roxmltree = { version = "0.21.2", default-features = false }
 
 [features]
 
